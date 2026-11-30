@@ -38,6 +38,10 @@ namespace ufo
     oops::RequiredParameter<std::string> CoefficientPath{"CoefficientPath", this};
     /// NetCDF CoefficientPath
     oops::OptionalParameter<std::string> NC_CoefficientPath{"NC_CoefficientPath", this};
+    /// share one CRTM coefficient load with other operators of the same settings
+    oops::Parameter<bool> ShareCoefficients{"ShareCoefficients",
+       "keep coefficients loaded and shared with other CRTM operators (true) or load "
+       "them for each call (false)", true, this};
     /// SpcCoeff_Format
     oops::OptionalParameter<std::string> SpcCoeff_Format{"SpcCoeff_Format", this};
     /// TauCoeff_Format
@@ -122,7 +126,9 @@ namespace ufo
    public:
     /// Absorbers
     oops::RequiredParameter<std::vector<std::string> > Absorbers{"Absorbers", this};
-    /// SurfaceWindGeoVars
+    /// SurfaceWindGeoVars: which 10 m surface wind GeoVaLs to read. "vector" reads
+    /// wind_speed_at_10m and wind_to_direction_at_10m; "uv" reads eastward_wind_at_10m and
+    /// northward_wind_at_10m.
     oops::Parameter<std::string> SurfaceWindGeoVars{"SurfaceWindGeoVars",
           "vector", this};
     /// CO2 Absorber method & unit conversion to PPMV

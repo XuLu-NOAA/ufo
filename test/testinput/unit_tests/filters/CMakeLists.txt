@@ -95,7 +95,7 @@ ufo_add_test( NAME    gnssrobendmetoffice_qc
               ARGS    "${CMAKE_CURRENT_SOURCE_DIR}/gnssrobendmetoffice_qc.yaml"
               MPI     1
               LIBS    ufo
-              LABELS  filters ci_oneapi_disable
+              LABELS  filters
               WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/../../../ )
 #
 ufo_add_test( NAME    gnssrobendmetoffice_qc_profile
@@ -113,7 +113,7 @@ ufo_add_test( NAME    gnssrobendmetoffice_obserror
               ARGS    "${CMAKE_CURRENT_SOURCE_DIR}/gnssrobendmetoffice_obserror.yaml"
               MPI     1
               LIBS    ufo
-              LABELS  filters ci_oneapi_disable
+              LABELS  filters
               WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/../../../ )
 #
 ufo_add_test( NAME    gnssrorefmetoffice_qc
@@ -168,7 +168,7 @@ ufo_add_test( NAME    gnssro_super_refraction_check
               ARGS    "${CMAKE_CURRENT_SOURCE_DIR}/gnssro_super_refraction_check.yaml"
               MPI     1
               LIBS    ufo
-              LABELS  filters ci_oneapi_disable
+              LABELS  filters
               WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/../../../ )
 #
 ufo_add_test( NAME    metar_qc_filters
@@ -1316,6 +1316,25 @@ ufo_add_test( NAME    preprocess
               ARGS    "${CMAKE_CURRENT_SOURCE_DIR}/preprocess.yaml"
               MPI     1
               LIBS    ufo
+              LABELS  filters
+              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/../../../ )
+
+# Multi-task preprocessing must write one file at the configured name (no MPI-rank
+# suffix), independent of the number of tasks.
+ufo_add_test( NAME    preprocess_mpi
+              ECBUILD
+              COMMAND ${CMAKE_BINARY_DIR}/bin/ufo_preprocess.x
+              ARGS    "${CMAKE_CURRENT_SOURCE_DIR}/preprocess_mpi.yaml"
+              MPI     4
+              LIBS    ufo
+              LABELS  filters
+              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/../../../ )
+
+ufo_add_test( NAME    preprocess_mpi_output
+              ECBUILD
+              COMMAND ${CMAKE_COMMAND}
+              ARGS    -E sha256sum Data/aircraft_obs_2018041500_m_out_preprocess_mpi.nc4
+              TEST_DEPENDS ufo_preprocess_mpi
               LABELS  filters
               WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/../../../ )
 

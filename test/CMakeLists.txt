@@ -192,7 +192,8 @@ CREATE_SYMLINK( ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR} ${ufo_te
 #####################################################################
 # Install headers used in tests of interfaces that may be implemented by clients.
 
-install( FILES ufo/ObsDiagnostics.h ufo/ObsFilters.h ufo/ObsFunction.h ufo/Predictor.h
+install( FILES ufo/EmptyGeoVaLs.h ufo/ObsDiagnostics.h ufo/ObsFilters.h ufo/ObsFunction.h
+         ufo/Predictor.h
          DESTINATION ${INSTALL_INCLUDE_DIR}/ufo/test/ufo)
 
 #####################################################################
@@ -220,6 +221,11 @@ ecbuild_add_executable( TARGET  test_ObsOperator.x
 
 ecbuild_add_executable( TARGET  test_ObsOperatorTLAD.x
                         SOURCES mains/TestObsOperatorTLAD.cc
+                        LIBS    ufo
+                       )
+
+ecbuild_add_executable( TARGET  test_ObsOperatorShared.x
+                        SOURCES mains/TestObsOperatorShared.cc
                         LIBS    ufo
                        )
 
@@ -650,7 +656,7 @@ TauCoeff/ODAS/Little_Endian/v.abi_g17.TauCoeff.bin
 SpcCoeff/Little_Endian/v.abi_g18.SpcCoeff.bin
 TauCoeff/ODAS/Little_Endian/v.abi_g18.TauCoeff.bin
 SpcCoeff/Little_Endian/v.abi_g19.SpcCoeff.bin
-TauCoeff/ODAS/Little_Endian/v.abi_g19.TauCoeff.bin
+TauCoeff/ODPS/Little_Endian/v.abi_g19.TauCoeff.bin
 SpcCoeff/Little_Endian/ahi_himawari8.SpcCoeff.bin
 TauCoeff/ODPS/Little_Endian/ahi_himawari8.TauCoeff.bin
 SpcCoeff/Little_Endian/radiometer_smap.SpcCoeff.bin
@@ -712,6 +718,14 @@ endif()
 # Files for RTTOV tests
 #####################################################################
 if( ${rttov_FOUND} )
+  if(rttov_VERSION VERSION_GREATER_EQUAL 14.0)
+    # Exercises both non-linear and linear RTTOV code paths with empty input batches.
+    ecbuild_add_executable( TARGET  test_RTTOVEmptyInput.x
+                            SOURCES mains/TestRTTOVEmptyInput.cc
+                            LIBS    ufo
+                           )
+  endif()
+
   # Determine file extension based on RTTOV version
   if(rttov_VERSION VERSION_GREATER_EQUAL 14.0)
     set(RTTOV_COEF_EXT "nc")
@@ -738,6 +752,8 @@ if( ${rttov_FOUND} )
     rttov7pred54L/rtcoef_jpss_0_atms.dat
     rttov7pred54L/rtcoef_noaa_20_atms.dat
     rttov7pred101L/rtcoef_mtg_2_irs.${RTTOV_COEF_EXT}
+    rttov13pred54L/rtcoef_noaa_19_amsua_o3.dat
+    hydrotable/rttov_hydrotable_noaa_19_amsua_o3.dat
     )
   list( APPEND rttov_emis_atlas_data
     CAMEL_coef_climatology_01Month_V00${RTTOV_CAMEL_VERSION}.${RTTOV_COEF_EXT}

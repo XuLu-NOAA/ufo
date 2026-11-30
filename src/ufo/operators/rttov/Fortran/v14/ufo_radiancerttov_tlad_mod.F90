@@ -172,13 +172,15 @@ contains
     character(*), parameter                      :: routine_name = "ufo_radiancerttov_tlad_settraj"
     character(len=800)                           :: message
     type(rttov_chanprof), allocatable            :: chanprof(:)
+    type(rttov_chanprof), allocatable            :: compact_chanprof(:)
+    type(rttov_profile), allocatable             :: compact_profiles(:)
     type(ufo_geoval), pointer                    :: geoval_temp
     type(rttov_hofxdiags)                        :: hofxdiags_methods
 
     integer(kind=jpim)                           :: errorstatus ! Return error status of RTTOV subroutine calls
 
     integer                                      :: iprof_rttov, iprof, ichan, ichan_sim, jchan, ilev, localchan
-    integer                                      :: nprof_sim, nprof_max_sim, nchan_total
+    integer                                      :: nprof_sim, nprof_max_sim, nchan_total, nprof_valid
     integer                                      :: nchan_sim, ivar, qc_flag
     integer(int64)                               :: ii, pp
     integer                                      :: prof_start, prof_end
@@ -218,9 +220,11 @@ contains
     end if
 
     ! Sanity checks
-    if (self % nprofiles == 0) return
-
-    ! Allocate RTTOV profiles for ALL geovals for the direct calculation
+    if (self % nprofiles == 0) then
+      ! Collective with tasks holding profiles (see save_tc_ozone)
+      call self % RTprof_K % save_tc_ozone(obss)
+      return
+    end if
     write(message,"(2A, I0, A, I0, A)") &
       trim(routine_name), ": Allocating ", self % nprofiles, " profiles with ", self % nlevels, " levels"
     call oops_log%trace(message)
@@ -230,6 +234,7 @@ contains
     message = trim(routine_name) // ": Creating RTTOV profiles from geovals"
     call oops_log%trace(message)
     call self % RTprof_K % setup_rtprof(geovals,obss,self % conf)
+    call self % RTprof_K % save_tc_ozone(obss)
     do_profile_diagnostics = .false.
     if (any(self % RTProf_K % print_profile(:))) do_profile_diagnostics = .true.
 
@@ -285,10 +290,14 @@ contains
     prof_start = 1
     prof_end = self % nprofiles
     nchan_total = 0
+    self % nchan_total = 0
     allocate(self % skipping_profile(self % nprofiles * self % RTprof_k % nchan_inst))
     self % skipping_profile = .false.
 
     RTTOV_loop : do while (prof_start <= prof_end)
+      nprof_sim = min(nprof_sim, prof_end - prof_start + 1)
+      nchan_sim = nprof_sim * size(self%channels)
+
       ! Check qc flags if requested and skip if no active channels
       ! note prof_by_prof is set to true if UseQCFlagsToSkipHofX is true
       if (present(qcf_p) .and. allocated(self % qc_passed)) then
@@ -318,18 +327,16 @@ contains
       ! Zero all k code variables.  These arrays are of size prof_end-prof_start
       call self % RTprof_K % zero_k(self % conf, reset_profiles_k=.false.)
 
-      ! Reduce number of simulated profiles/channel if at end of the of profiles to be processed
-      nprof_sim = min(nprof_sim, prof_end - prof_start + 1)
-      nchan_sim = nprof_sim * size(self%channels)
-
       ! allocate and initialise local chanprof structure
       allocate(chanprof ( nchan_sim ))
+      allocate(compact_chanprof(nchan_sim), compact_profiles(nprof_sim))
       chanprof(:) % prof = 0
       chanprof(:) % chan = 0
 
       ! index for simulated channel
       ichan_sim = 0_jpim
       nchan_sim = 0_jpim
+      nprof_valid = 0
 
       !allocate list used to store 'good' profiles
       !initialise to -1, so no bad profile is given an emissivity
@@ -359,16 +366,27 @@ contains
             do ichan = 1, self % RTprof_K % nchan_inst
               if ((sfc_emiss(ichan,iprof) > 1.0) .or. (sfc_emiss(ichan,iprof) < 0.0)) then
                 errorstatus = errorstatus_fatal
+                write(message,"(2A,I0,A,ES14.6)") trim(routine_name), &
+                  ": invalid supplied emissivity for profile ", iprof, ": ", sfc_emiss(ichan,iprof)
+                call oops_log%trace(message)
+                exit
               end if
             end do
           end if
 
+          if (errorstatus /= errorstatus_success) cycle
+
+          nprof_valid = nprof_valid + 1
+          ! Borrow profile pointers; only the temporary outer array is deallocated.
+          compact_profiles(nprof_valid) = self % RTprof_K % profiles(iprof)
           prof_list(iprof_rttov,1) = iprof_rttov ! chunk index
           prof_list(iprof_rttov,2) = iprof       ! all-obs index
           do ichan = 1, self % RTprof_K % nchan_inst
             ichan_sim = ichan_sim + 1_jpim
-            chanprof(ichan_sim) % prof = iprof_rttov ! this refers to the slice of the RTprofile array passed to RTTOV
+            chanprof(ichan_sim) % prof = iprof_rttov ! original batch-local index for UFO postprocessing
             chanprof(ichan_sim) % chan = self % coefindex(ichan)
+            compact_chanprof(ichan_sim) % prof = nprof_valid
+            compact_chanprof(ichan_sim) % chan = self % coefindex(ichan)
             self % RTprof_K % chanprof(nchan_total + ichan_sim) % prof = iprof ! this refers to the index of the profile from the geoval
             self % RTprof_K % chanprof(nchan_total + ichan_sim) % chan = self % coefindex(ichan)
           end do
@@ -381,6 +399,16 @@ contains
         end if
 
       end do
+
+      ! Empty chunks have no sensor_index or Jacobians to process.
+      if (nchan_sim == 0) then
+        write(message,"(2A,I0,A,I0)") trim(routine_name), ": no valid profiles in chunk ", &
+          prof_start, " -- ", prof_start + nprof_sim - 1
+        call oops_log%trace(message)
+        deallocate(prof_list, chanprof, compact_chanprof, compact_profiles)
+        prof_start = prof_start + nprof_sim
+        cycle RTTOV_loop
+      end if
 
       ! Set surface emissivity
       if (allocated(sfc_emiss)) then
@@ -423,122 +451,123 @@ contains
       ! --------------------------------------------------------------------------
       ! Call RTTOV K model
       ! --------------------------------------------------------------------------
+      if (nchan_sim > 0) then
+        call rttov_k( errorstatus,                                                      &
+                      self % conf % rttov_opts,                                         &
+                      self % conf % rttov_coef_array(sensor_index),                     &
+                      compact_chanprof(1:nchan_sim),                                    &
+                      compact_profiles(1:nprof_valid),                                  &
+                      self % RTProf_K % profiles_k(nchan_total+1:nchan_total+nchan_sim),&
+                      self % RTProf_K % emissivity,                                     &
+                      self % RTProf_K % emissivity_k,                                   &
+                      self % RTProf_K % transmission,                                   &
+                      self % RTProf_K % transmission_k,                                 &
+                      self % RTProf_K % radiance,                                       &
+                      self % RTProf_K % radiance_k )
 
-      call rttov_k( errorstatus,                                                      &
-                    self % conf % rttov_opts,                                         &
-                    self % conf % rttov_coef_array(sensor_index),                     &
-                    chanprof(1:nchan_sim),                                            &
-                    self % RTProf_K % profiles(prof_start:prof_start + nprof_sim -1), &
-                    self % RTProf_K % profiles_k(nchan_total+1:nchan_total+nchan_sim),&
-                    self % RTProf_K % emissivity,                                     &
-                    self % RTProf_K % emissivity_k,                                   &
-                    self % RTProf_K % transmission,                                   &
-                    self % RTProf_K % transmission_k,                                 &
-                    self % RTProf_K % radiance,                                       &
-                    self % RTProf_K % radiance_k )
-
-      if (self % conf % read_Cmatrix) then
-        jacobian_needed_rr = .true.
-        call self % reconradop % hofx_jac_calc(self % RTprof_K, self % conf, chanprof(1:nchan_sim), prof_start, jacobian_needed_rr)
-      end if
-
-      if(self % conf % SatRad_compatibility) then
-        ! Zero jacobians if the humidity had been set to the minimum threshold
-        if (self % conf % UseMinimumQ) then
-          do ichan = 1, nchan_sim, self % RTprof_K % nchan_inst
-            iprof = prof_start + chanprof(ichan) % prof - 1
-            ! Humidity profile
-            do ilev = 1, self % nlevels
-              if (self % RTProf_K % q_profile_reset(iprof, ilev)) then
-                do localchan = 1, self % RTprof_K % nchan_inst
-                  self % RTprof_K % profiles_k(nchan_total + ichan + localchan - 1) % q(ilev) = zero
-                end do
-              end if
-            end do
-          end do
+        if (self % conf % read_Cmatrix) then
+          jacobian_needed_rr = .true.
+          call self % reconradop % hofx_jac_calc(self % RTProf_K, self % conf, chanprof(1:nchan_sim), prof_start, jacobian_needed_rr)
         end if
 
-        ! Zero jacobians if selected variables had been set to the minimum threshold
-        do ivar = 1, size(self % varin)
-          varname = self % varin(ivar)
-          select case (trim(varname))
-
-            ! cloud liquid water
-            case(var_clw)
-              if (self % conf % UseMinimumClw .or. self % conf % MWScattZeroJacPress > 0.0) then
-                do ichan = 1, nchan_sim, self % RTprof_K % nchan_inst
-                  iprof = prof_start + chanprof(ichan) % prof - 1
-                  do ilev = 1, self % nlevels
-                    if (self % RTProf_K % clw_profile_reset(iprof, ilev)) then
-                      do localchan = 1, self % RTprof_K % nchan_inst
-                        if (self % conf % do_mw_scatt) then
-                          self % RTprof_K % profiles_k(nchan_total + ichan + localchan - 1) &
-                            % hydro(self % conf % rttov_hydro_index_clw, ilev) = zero
-                        else
-                          self % RTprof_K % profiles_k(nchan_total + ichan + localchan - 1) &
-                            % clw(ilev) = zero
-                        end if
-                      end do
-                    end if
+        if(self % conf % SatRad_compatibility) then
+          ! Zero jacobians if the humidity had been set to the minimum threshold
+          if (self % conf % UseMinimumQ) then
+            do ichan = 1, nchan_sim, self % RTprof_K % nchan_inst
+              iprof = prof_start + chanprof(ichan) % prof - 1
+              ! Humidity profile
+              do ilev = 1, self % nlevels
+                if (self % RTProf_K % q_profile_reset(iprof, ilev)) then
+                  do localchan = 1, self % RTprof_K % nchan_inst
+                    self % RTprof_K % profiles_k(nchan_total + ichan + localchan - 1) % q(ilev) = zero
                   end do
-                end do
-              end if
+                end if
+              end do
+            end do
+          end if
 
-            ! cloud ice
-            case(var_cli)
-              if (self % conf % UseMinimumCiw .or. self % conf % MWScattZeroJacPress > 0.0) then
-                if (self % conf % do_mw_scatt) then
+          ! Zero jacobians if selected variables had been set to the minimum threshold
+          do ivar = 1, size(self % varin)
+            varname = self % varin(ivar)
+            select case (trim(varname))
+
+              ! cloud liquid water
+              case(var_clw)
+                if (self % conf % UseMinimumClw .or. self % conf % MWScattZeroJacPress > 0.0) then
                   do ichan = 1, nchan_sim, self % RTprof_K % nchan_inst
                     iprof = prof_start + chanprof(ichan) % prof - 1
                     do ilev = 1, self % nlevels
-                      if (self % RTProf_K % ciw_profile_reset(iprof, ilev)) then
+                      if (self % RTProf_K % clw_profile_reset(iprof, ilev)) then
                         do localchan = 1, self % RTprof_K % nchan_inst
-                          self % RTprof_K % profiles_k(nchan_total + ichan + localchan - 1) &
-                                          % hydro(self % conf % rttov_hydro_index_ciw, ilev) = zero
+                          if (self % conf % do_mw_scatt) then
+                            self % RTprof_K % profiles_k(nchan_total + ichan + localchan - 1) &
+                              % hydro(self % conf % rttov_hydro_index_clw, ilev) = zero
+                          else
+                            self % RTprof_K % profiles_k(nchan_total + ichan + localchan - 1) &
+                              % clw(ilev) = zero
+                          end if
                         end do
                       end if
                     end do
                   end do
-                else
-                  message = &
-                    "ufo_radiancerttov_tlad_settraj: Cloud Ice Water only supported for RTTOV-SCATT"
-                  call oops_log%warning(message)
                 end if
-              end if
 
-          end select
-        end do
-      end if
+              ! cloud ice
+              case(var_cli)
+                if (self % conf % UseMinimumCiw .or. self % conf % MWScattZeroJacPress > 0.0) then
+                  if (self % conf % do_mw_scatt) then
+                    do ichan = 1, nchan_sim, self % RTprof_K % nchan_inst
+                      iprof = prof_start + chanprof(ichan) % prof - 1
+                      do ilev = 1, self % nlevels
+                        if (self % RTProf_K % ciw_profile_reset(iprof, ilev)) then
+                          do localchan = 1, self % RTprof_K % nchan_inst
+                            self % RTprof_K % profiles_k(nchan_total + ichan + localchan - 1) &
+                                            % hydro(self % conf % rttov_hydro_index_ciw, ilev) = zero
+                          end do
+                        end if
+                      end do
+                    end do
+                  else
+                    message = &
+                      "ufo_radiancerttov_tlad_settraj: Cloud Ice Water only supported for RTTOV-SCATT"
+                    call oops_log%warning(message)
+                  end if
+                end if
 
-      if(do_profile_diagnostics) then
-        do ichan = 1, ichan_sim, self % RTprof_K % nchan_inst
-          iprof = prof_start + chanprof(ichan) % prof - 1
-          if(self % RTprof_K % print_profile(iprof)) then
-          write(*,*) "tlad profile ", iprof
-          write(*,*) "tlad emissivity out = ",self % RTprof_K % emissivity(1) % emis_out(ichan:ichan+self%RTprof_K%nchan_inst-1)
-          write(*,*) "tlad hofx out = ", self % RTprof_K % radiance % bt(ichan:ichan+self%RTprof_K%nchan_inst-1)
-          end if
-        end do
-      end if
-
-      if ( errorstatus /= errorstatus_success ) then
-        write(message,"(3A, I6, A, I6)") trim(routine_name), "after rttov_k: error\n", "skipping profiles ", &
-                                         prof_start, " -- ", prof_start + nprof_sim - 1
-        call oops_log%warning(message)
-      else
-        ! Put simulated diagnostics into hofxdiags
-        ! ----------------------------------------------
-        if(hofxdiags % nvar > 0) then
-          call hofxdiags_methods % populate(self % RTprof_K, chanprof, self % conf, prof_start, hofxdiags)
+            end select
+          end do
         end if
-      end if
+
+        if(do_profile_diagnostics) then
+          do ichan = 1, ichan_sim, self % RTprof_K % nchan_inst
+            iprof = prof_start + chanprof(ichan) % prof - 1
+            if(self % RTprof_K % print_profile(iprof)) then
+            write(*,*) "tlad profile ", iprof
+            write(*,*) "tlad emissivity out = ",self % RTprof_K % emissivity(1) % emis_out(ichan:ichan+self%RTprof_K%nchan_inst-1)
+            write(*,*) "tlad hofx out = ", self % RTprof_K % radiance % bt(ichan:ichan+self%RTprof_K%nchan_inst-1)
+            end if
+          end do
+        end if
+
+        if ( errorstatus /= errorstatus_success ) then
+          write(message,"(3A, I6, A, I6)") trim(routine_name), "after rttov_k: error\n", "skipping profiles ", &
+                                            prof_start, " -- ", prof_start + nprof_sim - 1
+          call oops_log%warning(message)
+        else
+          ! Put simulated diagnostics into hofxdiags
+          ! ----------------------------------------------
+          if(hofxdiags % nvar > 0) then
+            call hofxdiags_methods % populate(self % RTprof_K, chanprof, self % conf, prof_start, hofxdiags)
+          end if
+        end if
+      end if ! nchan_sim > 0
 
       ! increment profile and channel counters
       nchan_total = nchan_total + nchan_sim
       prof_start = prof_start + nprof_sim
 
       self % nchan_total = nchan_total
-      deallocate (chanprof)
+      deallocate(chanprof, compact_chanprof, compact_profiles)
     end do RTTOV_loop
 
     !    end do Sensor_Loop

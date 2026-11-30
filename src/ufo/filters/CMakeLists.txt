@@ -303,6 +303,8 @@ set ( filters_files
       obsfunctions/ObsErrorBoundMW.h
       obsfunctions/ObsErrorSatSpecHumidity.cc
       obsfunctions/ObsErrorSatSpecHumidity.h
+      obsfunctions/ObsErrorFactorDensity.cc
+      obsfunctions/ObsErrorFactorDensity.h
       obsfunctions/ObsErrorFactorDuplicateCheck.cc
       obsfunctions/ObsErrorFactorDuplicateCheck.h
       obsfunctions/ObsErrorFactorPressureCheck.cc
@@ -414,6 +416,8 @@ set ( filters_files
       obsfunctions/RecordNumberToObsSpace.h
       obsfunctions/ModelLevelIndex.cc
       obsfunctions/ModelLevelIndex.h
+      obsfunctions/ModelLevelsBelowSurface.cc
+      obsfunctions/ModelLevelsBelowSurface.h
 )
 
 if( ${gsw_FOUND} )

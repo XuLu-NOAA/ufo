@@ -20,7 +20,7 @@ module ufo_radiancerttov_utils_mod
   use logger_mod, only: oops_log
   use missing_values_mod, only : missing_value
   use obsspace_mod, only : obsspace_get_nlocs, obsspace_has, obsspace_get_db, obsspace_put_db, &
-    obsspace_get_window
+    obsspace_get_window, obsspace_get_comm
 
   use rttov_types, only : rttov_options, rttov_profile, rttov_coefs, &
     rttov_radiance, rttov_transmission, rttov_emis_refl, rttov_chanprof
@@ -45,6 +45,7 @@ module ufo_radiancerttov_utils_mod
        uwiremis_atlas_id, camel_atlas_id, camel_clim_atlas_id, telsem2_atlas_id, cnrm_mw_atlas_id
 
   use ufo_geovals_mod, only : ufo_geovals, ufo_geoval, ufo_geovals_get_var
+  use ufo_hofxdiags_parse_mod, only : ufo_parse_hofxdiags
   use ufo_utils_mod, only : Ops_SatRad_Qsplit, Ops_Qsat, Ops_QsatWat, getindex, upper2lower
   use ufo_constants_mod, only : zero, half, one, deg2rad, min_q, min_clw, min_ciw, m_to_km, &
                                 g_to_kg, pa_to_hpa, RTTOV_ToA
@@ -139,6 +140,7 @@ module ufo_radiancerttov_utils_mod
 
     real(kind_real), allocatable     :: ciw(:,:)                ! pointer to either ice from MW scattering or diagnosed ice from Qsplit
     real(kind_real), allocatable     :: tc_ozone(:)             ! total column ozone
+    logical                          :: tc_ozone_to_obsspace = .false. ! tc_ozone awaits writing by save_tc_ozone
 
     logical, allocatable             :: q_profile_reset(:,:)    ! flag to say if the humidity has been reset to a minimum value
     logical, allocatable             :: clw_profile_reset(:,:)  ! flag to say if cloud liquid water has been reset to a minimum value
@@ -164,6 +166,7 @@ module ufo_radiancerttov_utils_mod
     procedure :: print_rtprof            => ufo_rttov_print_rtprof
     procedure :: scale_ozone             => ufo_rttov_scale_ozone
     procedure :: calculate_tc_ozone      => ufo_rttov_calculate_tc_ozone
+    procedure :: save_tc_ozone           => ufo_rttov_save_tc_ozone
     procedure :: rad_to_bt               => ufo_rttov_Rad_to_BT
     procedure :: dBT_dRad                => ufo_rttov_dBT_dRad
 
@@ -945,6 +948,7 @@ contains
     missing = missing_value(missing)
 
     profiles => self % profiles
+    self % tc_ozone_to_obsspace = .false.
 
     if(present(ob_info)) then
       self % nlocs_total = 1
@@ -1169,9 +1173,8 @@ contains
             call self % calculate_tc_ozone(obss)
           end if
 
-          if(.not. present(ob_info)) then
-            call obsspace_put_db(obss, "MetaData", "ozoneTotal", self % tc_ozone)
-          end if
+          ! Written to MetaData/ozoneTotal by save_tc_ozone, which must be called on all tasks
+          if(.not. present(ob_info)) self % tc_ozone_to_obsspace = .true.
         end if
       case (var_co2)
         if (associated(profiles(1)%co2)) then
@@ -1269,7 +1272,7 @@ contains
 
       call ufo_geovals_get_var(geovals, var_sfc_wdir, geoval)
 
-      ! wdir is the azimuth the wind blows toward, clockwise from north
+      ! wdir (wind_to_direction_at_10m) is the azimuth the wind blows toward, clockwise from north
       ! (the convention produced by uv_to_wdir and consumed by CRTM)
       do iprof = 1, nprofiles
         profiles(iprof)%near_surface(1) % wind_u10m = windsp(iprof) * sin(geoval%vals(1, iprof) * deg2rad)
@@ -2292,7 +2295,10 @@ contains
         case (var_opt_depth, var_lvl_transmit, var_lvl_weightfunc, var_cli, var_tb_overcast)
 
           hofxdiags%geovals(jvar)%nval = nlevels
-          if(.not. allocated(hofxdiags%geovals(jvar)%vals)) then
+          ! hofxdiags may have been set up with zero levels (see ObsDiagnostics)
+          if (.not. allocated(hofxdiags%geovals(jvar)%vals) .or. &
+              size(hofxdiags%geovals(jvar)%vals, 1) /= hofxdiags%geovals(jvar)%nval) then
+            if (allocated(hofxdiags%geovals(jvar)%vals)) deallocate(hofxdiags%geovals(jvar)%vals)
             allocate(hofxdiags%geovals(jvar)%vals(hofxdiags%geovals(jvar)%nval,nprofiles))
             hofxdiags%geovals(jvar)%vals = missing
           end if
@@ -2349,7 +2355,10 @@ contains
         case (var_radiance, var_tb_clr, var_tb, var_sfc_emiss, var_pmaxlev_weightfunc, var_total_transmit)
           ! always returned
           hofxdiags%geovals(jvar)%nval = 1
-          if(.not. allocated(hofxdiags%geovals(jvar)%vals)) then
+          ! hofxdiags may have been set up with zero levels (see ObsDiagnostics)
+          if (.not. allocated(hofxdiags%geovals(jvar)%vals) .or. &
+              size(hofxdiags%geovals(jvar)%vals, 1) /= hofxdiags%geovals(jvar)%nval) then
+            if (allocated(hofxdiags%geovals(jvar)%vals)) deallocate(hofxdiags%geovals(jvar)%vals)
             allocate(hofxdiags%geovals(jvar)%vals(hofxdiags%geovals(jvar)%nval,nprofiles))
             hofxdiags%geovals(jvar)%vals = missing
           end if
@@ -2383,7 +2392,10 @@ contains
 
         case ("ozoneTotal")
           hofxdiags % geovals(jvar) % nval = 1
-          if(.not. allocated(hofxdiags % geovals(jvar) % vals)) then
+          ! hofxdiags may have been set up with zero levels (see ObsDiagnostics)
+          if (.not. allocated(hofxdiags % geovals(jvar) % vals) .or. &
+              size(hofxdiags % geovals(jvar) % vals, 1) /= hofxdiags % geovals(jvar) % nval) then
+            if (allocated(hofxdiags % geovals(jvar) % vals)) deallocate(hofxdiags % geovals(jvar) % vals)
             allocate(hofxdiags % geovals(jvar) % vals(hofxdiags % geovals(jvar) % nval, nprofiles))
             hofxdiags % geovals(jvar) % vals = missing
           end if
@@ -2392,7 +2404,10 @@ contains
         case default
           ! not a supported obsdiag but we allocate and initialise here anyway for use later on
           hofxdiags%geovals(jvar)%nval = 1
-          if(.not. allocated(hofxdiags%geovals(jvar)%vals)) then
+          ! hofxdiags may have been set up with zero levels (see ObsDiagnostics)
+          if (.not. allocated(hofxdiags%geovals(jvar)%vals) .or. &
+              size(hofxdiags%geovals(jvar)%vals, 1) /= hofxdiags%geovals(jvar)%nval) then
+            if (allocated(hofxdiags%geovals(jvar)%vals)) deallocate(hofxdiags%geovals(jvar)%vals)
             allocate(hofxdiags%geovals(jvar)%vals(hofxdiags%geovals(jvar)%nval,nprofiles))
             hofxdiags%geovals(jvar)%vals = missing
           end if
@@ -2412,7 +2427,10 @@ contains
         case (var_ts,var_mixr,var_q,var_clw,var_cli)
 
           hofxdiags%geovals(jvar)%nval = nlevels
-          if(.not. allocated(hofxdiags%geovals(jvar)%vals)) then
+          ! hofxdiags may have been set up with zero levels (see ObsDiagnostics)
+          if (.not. allocated(hofxdiags%geovals(jvar)%vals) .or. &
+              size(hofxdiags%geovals(jvar)%vals, 1) /= hofxdiags%geovals(jvar)%nval) then
+            if (allocated(hofxdiags%geovals(jvar)%vals)) deallocate(hofxdiags%geovals(jvar)%vals)
             allocate(hofxdiags%geovals(jvar)%vals(hofxdiags%geovals(jvar)%nval,nprofiles))
             hofxdiags%geovals(jvar)%vals = missing
           end if
@@ -2461,7 +2479,10 @@ contains
         case (var_sfc_t2m, var_sfc_tskin, var_sfc_emiss, var_sfc_q2m, var_ps, var_sfc_u10, var_sfc_v10, &
               "cloud_top_pressure", "cloud_fraction")
           hofxdiags%geovals(jvar)%nval = 1
-          if(.not. allocated(hofxdiags%geovals(jvar)%vals)) then
+          ! hofxdiags may have been set up with zero levels (see ObsDiagnostics)
+          if (.not. allocated(hofxdiags%geovals(jvar)%vals) .or. &
+              size(hofxdiags%geovals(jvar)%vals, 1) /= hofxdiags%geovals(jvar)%nval) then
+            if (allocated(hofxdiags%geovals(jvar)%vals)) deallocate(hofxdiags%geovals(jvar)%vals)
             allocate(hofxdiags%geovals(jvar)%vals(hofxdiags%geovals(jvar)%nval,nprofiles))
             hofxdiags%geovals(jvar)%vals = missing
           end if
@@ -2522,59 +2543,25 @@ contains
     deallocate(od_level, wfunc, tstore, bt_overcast)
   end subroutine ufo_rttov_populate_hofxdiags
 
+  !> Split hofxdiags%variables into ystr_diags, xstr_diags and ch_diags
+  !> (see ufo_parse_hofxdiags)
   subroutine ufo_rttov_parse_hofxdiags(self, hofxdiags, jacobian_needed)
     implicit none
 
     class(rttov_hofxdiags), intent(inout)  :: self
     type(ufo_geovals),      intent(in)     :: hofxdiags    !non-h(x) diagnostics
     logical,                intent(out)    :: jacobian_needed
-    character(10), parameter  :: jacobianstr = "_jacobian_"
-
-    integer                   :: str_pos(4)
-    character(len=MAXVARLEN)  :: varstr
-    integer                   :: jvar
-    character(len=max_string) :: err_msg
 
     jacobian_needed = .false.
 
-     if(hofxdiags%nvar > 0) then
-       if (.not. allocated(self % ystr_diags)) allocate (self % ystr_diags(hofxdiags%nvar))
-       if (.not. allocated(self % xstr_diags)) allocate (self % xstr_diags(hofxdiags%nvar))
-       if (.not. allocated(self % ch_diags)) allocate (self % ch_diags(hofxdiags%nvar))
+    if (hofxdiags%nvar > 0) then
+      if (.not. allocated(self % ystr_diags)) allocate (self % ystr_diags(hofxdiags%nvar))
+      if (.not. allocated(self % xstr_diags)) allocate (self % xstr_diags(hofxdiags%nvar))
+      if (.not. allocated(self % ch_diags)) allocate (self % ch_diags(hofxdiags%nvar))
 
-       self % ch_diags = -9999
-
-       do jvar = 1, hofxdiags%nvar
-         varstr = hofxdiags%variables(jvar)
-
-         str_pos(4) = len_trim(varstr)
-         if (str_pos(4) < 1) cycle
-         str_pos(3) = index(varstr,"_",back=.true.)        !final "_" before channel
-         read(varstr(str_pos(3)+1:str_pos(4)),*, err=999) self % ch_diags(jvar)
-999      str_pos(1) = index(varstr,jacobianstr) - 1        !position before jacobianstr
-         if (str_pos(1) == 0) then
-           err_msg = "parse_hofxdiags: _jacobian_ must be preceded by dependent variable in config: " // &
-                     trim(hofxdiags%variables(jvar))
-           call abor1_ftn(err_msg)
-         else if (str_pos(1) > 0) then
-           !Diagnostic is a Jacobian member (dy/dx)
-           self % ystr_diags(jvar) = varstr(1:str_pos(1))
-           str_pos(2) = str_pos(1) + len(jacobianstr) + 1 !begin self % xstr_diags
-           jacobian_needed = .true.
-           str_pos(4) = str_pos(3) - str_pos(2)
-           self % xstr_diags(jvar)(1:str_pos(4)) = varstr(str_pos(2):str_pos(3)-1)
-           self % xstr_diags(jvar)(str_pos(4)+1:) = ""
-         else !null
-           !Diagnostic is a dependent variable (y)
-           self % xstr_diags(jvar) = ""
-           if (self % ch_diags(jvar) < 0) then
-             self % ystr_diags(jvar) = varstr
-           else
-             self % ystr_diags(jvar)(:) = varstr(1:str_pos(3)-1)
-           end if
-         end if
-       end do
-     end if
+      call ufo_parse_hofxdiags(hofxdiags, self % ystr_diags, self % xstr_diags, self % ch_diags, &
+                               jacobian_needed, "ufo_rttov_parse_hofxdiags")
+    end if
 
   end subroutine ufo_rttov_parse_hofxdiags
 
@@ -2726,6 +2713,42 @@ contains
     end do
 
   end subroutine ufo_rttov_calculate_tc_ozone
+
+  ! ------------------------------------------------------------------------------
+  !> Write the total column ozone flagged by setup_rtprof to MetaData/ozoneTotal.
+  !!
+  !! \details This is a collective call that must be made on every task of the ObsSpace
+  !! communicator, including tasks with no locations (which skip setup_rtprof). If any task
+  !! has total column ozone to write, every task writes the variable (tasks without profiles
+  !! write zero-length data) so that the ObsSpace columns are identical across tasks.
+  subroutine ufo_rttov_save_tc_ozone(self, obss)
+    use fckit_mpi_module, only: fckit_mpi_comm, fckit_mpi_max
+
+    implicit none
+
+    class(ufo_rttov_io), intent(inout) :: self
+    type(c_ptr), value,  intent(in)    :: obss
+
+    type(fckit_mpi_comm)               :: f_comm
+    integer                            :: write_flag
+    real(kind_real), allocatable       :: empty(:)
+
+    write_flag = merge(1, 0, self % tc_ozone_to_obsspace)
+    call obsspace_get_comm(obss, f_comm)
+    call f_comm % allreduce(write_flag, fckit_mpi_max())
+
+    if (write_flag == 1) then
+      if (self % tc_ozone_to_obsspace) then
+        call obsspace_put_db(obss, "MetaData", "ozoneTotal", self % tc_ozone)
+      else
+        allocate(empty(0))
+        call obsspace_put_db(obss, "MetaData", "ozoneTotal", empty)
+      end if
+    end if
+
+    self % tc_ozone_to_obsspace = .false.
+
+  end subroutine ufo_rttov_save_tc_ozone
 
   subroutine get_from_obsspace(name, obss, outarray)
     implicit none
