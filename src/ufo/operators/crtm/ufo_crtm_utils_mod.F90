@@ -2089,7 +2089,7 @@ real(kind_real), allocatable :: ObsTb(:,:)
     landtyp_var = ufo_crtm_landtyp_var(conf, "ufo_crtm_load_sfc_data")
     land_type = sfc_geoval(landtyp_var)
     do k1 = 1, n_Profiles
-      iLand = int(land_type(k1))
+      iLand = nint(land_type(k1))
       ! skip water/snow/ice (WSI) categories of the classification
       if (.not.any(iLand == conf%Land_WSI)) sfc(k1)%Land_Type = iLand
     end do
