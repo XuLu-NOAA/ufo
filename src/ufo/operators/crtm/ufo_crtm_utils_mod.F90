@@ -1415,7 +1415,7 @@ real(kind_real), allocatable :: ObsTb(:,:)
     end if
 
     do k1 = 1, n_Profiles
-      iLand = int(geoval%vals(1, k1))
+      iLand = nint(geoval%vals(1, k1))
       if (.not.any(iLand == conf%Land_WSI)) then
         sfc(k1)%Land_Type = iLand
       end if
